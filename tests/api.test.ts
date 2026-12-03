@@ -11,7 +11,7 @@ beforeAll(async () => {
     compatibilityDate: '2026-07-30', d1Databases: { DB: 'test-space-api' } });
   const db = await mf.getD1Database('DB');
   for (const name of readdirSync('migrations').filter(n => n.endsWith('.sql')).sort()) {
-    const sql = readFileSync(`migrations/${name}`, 'utf8').replaceAll('--> statement-breakpoint', '');
+    const sql = readFileSync(`migrations/${name}`, 'utf8').replace(/^--.*$/gm, '');
     for (const statement of sql.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
   }
   const limiter = { limit: async () => ({ success: true }) };
@@ -66,7 +66,7 @@ describe('essential v1 behavior with actual local D1', () => {
     expect((await request(path + '/scores', 'POST', 'alice', { score: 20 })).status).toBe(200);
     await request(path + '/scores', 'POST', 'alice', { score: 10 });
     await request(path + '/scores', 'POST', 'bob', { score: 30 });
-    expect(await (await request(path + '/me', 'GET', 'alice')).json()).toEqual({ data: { personalBest: 20, rank: 2 } });
+    expect(await (await request(path + '/me', 'GET', 'alice')).json()).toEqual({ data: { personalBest: 20, rank: 2, hidden: false } });
     expect(await (await request(path)).json()).toMatchObject({ data: { entries: [
       { rank: 1, username: 'bob', score: 30 }, { rank: 2, username: 'alice_now', score: 20 },
     ] } });
@@ -75,7 +75,48 @@ describe('essential v1 behavior with actual local D1', () => {
     accounts(); const path = 'games/pong/leaderboards/time';
     await request(path + '/scores', 'POST', 'alice', { score: 10.5 });
     await request(path + '/scores', 'POST', 'alice', { score: 20 });
-    expect(await (await request(path + '/me', 'GET', 'alice')).json()).toEqual({ data: { personalBest: 10.5, rank: 1 } });
+    expect(await (await request(path + '/me', 'GET', 'alice')).json()).toEqual({ data: { personalBest: 10.5, rank: 1, hidden: false } });
+  });
+  it('lets opted-in boards hide and restore the caller score without losing it', async () => {
+    accounts();
+    for (const direction of ['desc', 'asc']) {
+      const id = `hide-${direction}`, path = `games/pong/leaderboards/${id}`, visibility = path + '/me/visibility';
+      await env.DB.prepare("INSERT INTO leaderboards (game_id, id, name, direction, score_type, min_score, max_score) VALUES ('pong', ?, 'Hide', ?, 'integer', 0, 1000)").bind(id, direction).run();
+      const send = async (url: string, method: string, token?: string, value?: unknown) =>
+        (await (await request(url, method, token, value)).json()) as any;
+      const [bobScore, aliceScore, aliceBetter] = direction === 'desc' ? [30, 20, 25] : [10, 20, 15];
+      await send(path + '/scores', 'POST', 'alice', { score: aliceScore });
+      expect((await send(visibility, 'PUT', 'alice', { hidden: true })).error.code).toBe('score_hiding_disabled');
+      await env.DB.prepare("UPDATE leaderboards SET allow_hiding = 1 WHERE id = ?").bind(id).run();
+      expect((await request(visibility, 'PUT', undefined, { hidden: true })).status).toBe(401);
+      expect((await request(visibility, 'GET', 'alice')).status).toBe(405);
+      expect((await request(visibility, 'PUT', 'alice', { hidden: 1 })).status).toBe(400);
+      expect((await request(visibility, 'PUT', 'alice', { hidden: true, userId: 'bob-id' })).status).toBe(400);
+      expect((await send(visibility, 'PUT', 'bob', { hidden: true })).error.code).toBe('score_not_found');
+      await send(path + '/scores', 'POST', 'bob', { score: bobScore });
+      expect((await send(visibility, 'PUT', 'bob', { hidden: true })).data).toEqual({ personalBest: bobScore, rank: null, hidden: true });
+      // Bob led the board; Alice moves up with no rank gap.
+      expect((await send(path, 'GET')).data.entries).toEqual([{ rank: 1, username: 'alice_now', score: aliceScore }]);
+      expect((await send(path + '/me', 'GET', 'alice')).data).toEqual({ personalBest: aliceScore, rank: 1, hidden: false });
+      expect((await send(visibility, 'PUT', 'alice', { hidden: true })).data.hidden).toBe(true);
+      // Improvements while hidden are retained and stay hidden; worse scores are still ignored.
+      expect((await send(path + '/scores', 'POST', 'alice', { score: aliceBetter })).data).toEqual({ personalBest: aliceBetter, rank: null, hidden: true });
+      await send(path + '/scores', 'POST', 'alice', { score: aliceScore });
+      expect((await send(path, 'GET')).data.entries).toEqual([]);
+      const mine = (await send('players/me', 'GET', 'alice')).data.personalBests;
+      expect(mine).toContainEqual({ gameId: 'pong', leaderboardId: id, score: aliceBetter, hidden: true });
+      const stub = globalThis.fetch;
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json([{ id: 'alice-id', username: 'alice' }])));
+      const shown = (await send('players/alice', 'GET')).data.personalBests;
+      vi.stubGlobal('fetch', stub);
+      expect(shown.length).toBeGreaterThan(0);
+      expect(shown.some((b: any) => b.leaderboardId === id)).toBe(false);
+      // Opting out keeps hidden scores hidden but always permits restoring them.
+      await env.DB.prepare("UPDATE leaderboards SET allow_hiding = 0 WHERE id = ?").bind(id).run();
+      expect((await send(path, 'GET')).data.entries).toEqual([]);
+      await send(visibility, 'PUT', 'bob', { hidden: false });
+      expect((await send(visibility, 'PUT', 'alice', { hidden: false })).data).toEqual({ personalBest: aliceBetter, rank: 2, hidden: false });
+    }
   });
   it('denies unapproved origins and throttles writes', async () => {
     const denied = await worker.fetch(new Request('https://api.retrac.space/v1/games', { headers: { Origin: 'https://evil.retrac.space' } }), env);
