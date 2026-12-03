@@ -50,10 +50,11 @@ async function route(request: Request, env: Env): Promise<Response> {
     const user = path[2] === 'me' ? await session(request, env) :
       (await directory(env, { username: path[2].toLowerCase() }))[0];
     if (!user?.username) fail(404, 'player_not_found');
-    const bests = await db.select({ gameId: scores.gameId, leaderboardId: scores.boardId, score: scores.score })
-      .from(scores).where(eq(scores.userId, user.id));
-    return ok(path[2] === 'me' ? { id: user.id, username: user.username, personalBests: bests } :
-      { username: user.username, personalBests: bests });
+    const columns = { gameId: scores.gameId, leaderboardId: scores.boardId, score: scores.score };
+    if (path[2] === 'me') return ok({ id: user.id, username: user.username, personalBests:
+      await db.select({ ...columns, hidden: scores.hidden }).from(scores).where(eq(scores.userId, user.id)) });
+    const bests = await db.select(columns).from(scores).where(and(eq(scores.userId, user.id), eq(scores.hidden, false)));
+    return ok({ username: user.username, personalBests: bests });
   }
   if (path[1] === 'storage') return storageRoute(request, env, path, url);
   if (path[1] === 'soundboard') return soundboardRoute(request, env, path);
@@ -96,13 +97,17 @@ async function route(request: Request, env: Env): Promise<Response> {
   const board = await db.select().from(boards).where(and(eq(boards.gameId, gameId), eq(boards.id, boardId))).get();
   if (!board) fail(404, 'leaderboard_not_found');
   const scope = and(eq(scores.gameId, gameId), eq(scores.boardId, boardId));
+  // Hidden scores never appear publicly or occupy a rank.
+  const visible = and(scope, eq(scores.hidden, false));
   // Immutable ID breaks equal-score ties consistently in both query and indexes.
   const rank = async (userId: string, score: number) => {
     const better = board.direction === 'desc' ? sql`${scores.score} > ${score}` : sql`${scores.score} < ${score}`;
-    const row = await db.select({ n: sql<number>`count(*)` }).from(scores).where(and(scope,
+    const row = await db.select({ n: sql<number>`count(*)` }).from(scores).where(and(visible,
       sql`(${better} OR (${scores.score} = ${score} AND ${scores.userId} < ${userId}))`)).get();
     return (row?.n ?? 0) + 1;
   };
+  const own = async (best: typeof scores.$inferSelect) => ({ personalBest: best.score,
+    rank: best.hidden ? null : await rank(best.userId, best.score), hidden: best.hidden });
   if (path.length === 6 && path[5] === 'scores' && method === 'POST') {
     const user = (await session(request, env))!;
     await writeLimit(env, user.id);
@@ -116,17 +121,30 @@ async function route(request: Request, env: Env): Promise<Response> {
       .onConflictDoUpdate({ target: [scores.gameId, scores.boardId, scores.userId],
         set: { score, achievedAt: Date.now() }, setWhere: improvement });
     const best = (await db.select().from(scores).where(and(scope, eq(scores.userId, user.id))).get())!;
-    return ok({ personalBest: best.score, rank: await rank(user.id, best.score) });
+    return ok(await own(best));
   }
   if (path.length === 6 && path[5] === 'me' && method === 'GET') {
     const user = (await session(request, env))!;
     const best = await db.select().from(scores).where(and(scope, eq(scores.userId, user.id))).get();
-    return ok(best ? { personalBest: best.score, rank: await rank(user.id, best.score) } : { personalBest: null, rank: null });
+    return ok(best ? await own(best) : { personalBest: null, rank: null, hidden: false });
+  }
+  if (path.length === 7 && path[5] === 'me' && path[6] === 'visibility') {
+    if (method !== 'PUT') fail(405, 'method_not_allowed');
+    const user = (await session(request, env))!;
+    await writeLimit(env, user.id);
+    const value = await body(request); only(value, 'hidden');
+    if (typeof value.hidden !== 'boolean') fail(400, 'invalid_hidden');
+    // Unhiding stays available if a board later opts out, so no score is stranded.
+    if (value.hidden && !board.allowHiding) fail(403, 'score_hiding_disabled');
+    const updated = (await db.update(scores).set({ hidden: value.hidden })
+      .where(and(scope, eq(scores.userId, user.id))).returning())[0];
+    if (!updated) fail(404, 'score_not_found');
+    return ok(await own(updated));
   }
   if (path.length === 5 && method === 'GET') {
     const limit = integer(url.searchParams.get('limit'), 25, 1, 100);
     const offset = integer(url.searchParams.get('offset'), 0, 0, 10000);
-    const rows = await db.select().from(scores).where(scope)
+    const rows = await db.select().from(scores).where(visible)
       .orderBy(board.direction === 'desc' ? desc(scores.score) : asc(scores.score), asc(scores.userId)).limit(limit).offset(offset);
     const users = rows.length ? await directory(env, { ids: rows.map(r => r.userId) }) : [];
     const names = new Map(users.map(u => [u.id, u.username]));

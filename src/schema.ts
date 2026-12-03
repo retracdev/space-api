@@ -40,9 +40,11 @@ export const boards = sqliteTable('leaderboards', {
   direction: text('direction', { enum: ['desc', 'asc'] }).notNull(),
   scoreType: text('score_type', { enum: ['integer', 'number'] }).notNull(),
   minScore: real('min_score').notNull(), maxScore: real('max_score').notNull(),
+  allowHiding: integer('allow_hiding', { mode: 'boolean' }).notNull().default(false),
 }, t => [primaryKey({ columns: [t.gameId, t.id] }),
   check('direction_valid', sql`${t.direction} IN ('asc','desc')`),
   check('score_type_valid', sql`${t.scoreType} IN ('integer','number')`),
+  check('allow_hiding_valid', sql`${t.allowHiding} IN (0, 1)`),
   check('score_range', sql`${t.minScore} <= ${t.maxScore} AND ${t.minScore} >= -9007199254740991 AND ${t.maxScore} <= 9007199254740991`)]);
 
 export const saves = sqliteTable('saves', {
@@ -57,11 +59,13 @@ export const scores = sqliteTable('scores', {
   userId: text('user_id').notNull(), gameId: text('game_id').notNull(),
   boardId: text('board_id').notNull(), score: real('score').notNull(),
   achievedAt: integer('achieved_at').notNull(),
+  hidden: integer('hidden', { mode: 'boolean' }).notNull().default(false),
 }, t => [primaryKey({ columns: [t.gameId, t.boardId, t.userId] }),
   foreignKey({ columns: [t.gameId, t.boardId], foreignColumns: [boards.gameId, boards.id] }),
   index('scores_rank_asc').on(t.gameId, t.boardId, t.score, t.userId),
   index('scores_rank_desc').on(t.gameId, t.boardId, sql`${t.score} DESC`, t.userId),
   index('scores_user').on(t.userId),
+  check('score_hidden_valid', sql`${t.hidden} IN (0, 1)`),
   check('score_safe', sql`${t.score} BETWEEN -9007199254740991 AND 9007199254740991`)]);
 
 // Reusable image storage metadata. Bytes live in the SPACE_STORAGE R2 bucket.
