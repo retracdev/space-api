@@ -12,7 +12,7 @@ short-lived account token through the existing retrac.space account flow describ
 in [accounts-integration.md](accounts-integration.md). Space API uses its existing
 accounts bridge for JWT and live-session verification. Never send a user ID as
 authentication. Use `credentials: 'omit'` for API fetches; cookies alone do not
-authenticate. `https://soundboard.retrac.space` is already in the CORS allowlist.
+authenticate. `https://soundboard.retrac.space` is allowed by CORS like every retrac.space origin.
 
 ### Retrieve unread notifications
 

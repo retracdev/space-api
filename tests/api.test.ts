@@ -16,7 +16,7 @@ beforeAll(async () => {
   }
   const limiter = { limit: async () => ({ success: true }) };
   env = { DB: db as unknown as D1Database, ACCOUNTS_API_KEY: 'test-service-key-that-is-at-least-32-characters',
-    ALLOWED_ORIGINS: origin, WRITE_LIMITER: limiter, REQUEST_LIMITER: limiter };
+    WRITE_LIMITER: limiter, REQUEST_LIMITER: limiter };
 }, 30000);
 afterAll(async () => { await mf?.dispose(); });
 afterEach(() => vi.unstubAllGlobals());
@@ -118,10 +118,18 @@ describe('essential v1 behavior with actual local D1', () => {
       expect((await send(visibility, 'PUT', 'alice', { hidden: false })).data).toEqual({ personalBest: aliceBetter, rank: 2, hidden: false });
     }
   });
-  it('denies unapproved origins and throttles writes', async () => {
-    const denied = await worker.fetch(new Request('https://api.retrac.space/v1/games', { headers: { Origin: 'https://evil.retrac.space' } }), env);
-    expect(denied.status).toBe(403);
-    expect(denied.headers.has('Access-Control-Allow-Origin')).toBe(false);
+  it('allows any HTTPS retrac.space origin, denies others, and throttles writes', async () => {
+    for (const from of ['https://retrac.space', 'https://brand-new-game.retrac.space', 'https://a.b.retrac.space']) {
+      const allowed = await worker.fetch(new Request('https://api.retrac.space/v1/games', { headers: { Origin: from } }), env);
+      expect(allowed.status).not.toBe(403);
+      expect(allowed.headers.get('Access-Control-Allow-Origin')).toBe(from);
+    }
+    for (const from of ['https://retrac.space.evil.com', 'https://evilretrac.space', 'http://pong.retrac.space',
+      'https://pong.retrac.space:8443', 'https://example.com', 'null']) {
+      const denied = await worker.fetch(new Request('https://api.retrac.space/v1/games', { headers: { Origin: from } }), env);
+      expect(denied.status).toBe(403);
+      expect(denied.headers.has('Access-Control-Allow-Origin')).toBe(false);
+    }
     accounts();
     const response = await worker.fetch(new Request('https://api.retrac.space/v1/games/pong/saves/0', {
       method: 'DELETE', headers: { Authorization: 'Bearer alice' },
@@ -209,16 +217,15 @@ describe('soundboard notifications with actual local D1', () => {
 
   it('uses existing Soundboard CORS and write limits', async () => {
     const soundboardOrigin = 'https://soundboard.retrac.space';
-    const soundboardEnv = { ...env, ALLOWED_ORIGINS: soundboardOrigin };
     const response = await worker.fetch(new Request('https://api.retrac.space/v1/' + path, {
       headers: { Origin: soundboardOrigin, Authorization: 'Bearer alice' },
-    }), soundboardEnv);
+    }), env);
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(soundboardOrigin);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     const preflight = await worker.fetch(new Request('https://api.retrac.space/v1/' + path + '/ack', {
       method: 'OPTIONS', headers: { Origin: soundboardOrigin, 'Access-Control-Request-Method': 'POST',
         'Access-Control-Request-Headers': 'authorization,content-type' },
-    }), soundboardEnv);
+    }), env);
     expect(preflight.status).toBe(204);
     const limited = await worker.fetch(new Request('https://api.retrac.space/v1/' + path + '/ack', {
       method: 'POST', headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' }, body: '{"ids":[]}',

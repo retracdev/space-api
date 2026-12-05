@@ -10,7 +10,6 @@ import { presenceRoute, cleanupPresence } from './presence';
 
 export interface Env extends AccountEnv {
   DB: D1Database;
-  ALLOWED_ORIGINS: string;
   WRITE_LIMITER: RateLimit;
   REQUEST_LIMITER: RateLimit;
   // R2 bucket `space-storage`, bound manually in Cloudflare. See docs/storage.md.
@@ -158,16 +157,17 @@ async function writeLimit(env: Env, userId: string) {
   if (!(await env.WRITE_LIMITER.limit({ key: userId })).success) fail(429, 'rate_limited');
 }
 
+// Any HTTPS origin on retrac.space or its subdomains (default port only). Any leftover
+// ALLOWED_ORIGINS var in Cloudflare is ignored.
+const retracOrigin = /^https:\/\/(?:[a-z0-9-]+\.)*retrac\.space$/i;
+
 export default {
   async scheduled(_event: ScheduledController, env: Env): Promise<void> {
     await cleanupPresence(env.DB);
   },
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get('Origin');
-    const path = new URL(request.url).pathname.split('/').filter(Boolean);
-    const publicSiteOrigin = path[0] === 'v1' && ['counters', 'presence'].includes(path[1]) &&
-      /^https:\/\/(?:[a-z0-9-]+\.)*retrac\.space$/i.test(origin ?? '');
-    const allowed = publicSiteOrigin || env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).includes(origin ?? '');
+    const allowed = retracOrigin.test(origin ?? '');
     let response: Response;
     try {
       if (origin && !allowed) fail(403, 'origin_not_allowed');
