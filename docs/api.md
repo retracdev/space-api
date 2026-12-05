@@ -2,7 +2,7 @@
 
 Base URL: deployment-specific (intended `https://api.retrac.space`). HTTPS only in production. All responses are JSON except successful OPTIONS (204) and public storage files. Success is `{ "data": ... }`, except presence (see presence.md) and counters which return `{ "name": string, "count": number }` directly. Failure is `{ "error": { "code": "snake_case_code" } }`, optionally with structured fields beside `code` (e.g. `limit`, `used`). Errors never contain human-readable messages; applications own user-facing text. All responses are no-store except public storage files. Millisecond timestamps are Unix epoch numbers. No endpoint accepts an owner/player ID in a request body.
 
-Protected endpoints require `Authorization: Bearer <short-lived-account-token>`. See `accounts-integration.md`; cookies alone never authenticate this API. CORS permits configured exact origins, methods GET/PUT/POST/DELETE/OPTIONS, and headers Authorization/Content-Type. Counter and presence routes additionally permit HTTPS `retrac.space` and its subdomains (default port only); other routes retain the exact origin allowlist. Browser API requests use `credentials: omit`. Requests without Origin (server clients) still require the same bearer authorization on protected endpoints. CORS is not authentication.
+Protected endpoints require `Authorization: Bearer <short-lived-account-token>`. See `accounts-integration.md`; cookies alone never authenticate this API. CORS permits any HTTPS origin on `retrac.space` or its subdomains (default port only) on every route, with methods GET/PUT/POST/DELETE/OPTIONS and headers Authorization/Content-Type. There is no per-origin allowlist; new sites need no API config change. Browser API requests use `credentials: omit`. Requests without Origin (server clients) still require the same bearer authorization on protected endpoints. CORS is not authentication.
 
 ## Public counters
 
@@ -68,7 +68,7 @@ const response = await fetch(
 const result = await response.json();
 ```
 
-The ID lookup reads the accounts directory on every request and uses the existing request rate limit and CORS origin allowlist. Malformed encoding or IDs longer than 256 characters return 400 `invalid_user_id`. Unknown/deleted users and users without a username return 404 `player_not_found`; an unavailable accounts service returns 503 `accounts_unavailable`. No other account fields are returned.
+The ID lookup reads the accounts directory on every request and uses the existing request rate limit and retrac.space CORS policy. Malformed encoding or IDs longer than 256 characters return 400 `invalid_user_id`. Unknown/deleted users and users without a username return 404 `player_not_found`; an unavailable accounts service returns 503 `accounts_unavailable`. No other account fields are returned.
 
 ```http
 PUT /v1/games/2048/saves/0

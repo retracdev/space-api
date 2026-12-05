@@ -10,9 +10,8 @@ Site identifiers are case-sensitive lowercase ASCII letters, digits, underscores
 or hyphens, 1–64 characters, starting with a letter or digit. Examples:
 `soundboard`, `glowstudio`, `toptext`, `basketbros`, `basketsmash`.
 
-Browser access uses the existing API CORS configuration, including HTTPS
-`retrac.space` and all its subdomains for presence (matching public counters).
-Other explicitly configured `ALLOWED_ORIGINS` also work. Requests without an
+Browser access uses the shared API CORS policy: HTTPS `retrac.space` and all
+its subdomains are allowed (as on every route). Requests without an
 Origin header work; CORS is not authentication or protection against spoofing.
 Every presence response, including errors, has `Cache-Control: no-store`.
 

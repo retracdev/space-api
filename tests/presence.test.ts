@@ -20,7 +20,7 @@ beforeAll(async () => {
   }
   // Any access to account services or either limiter must fail these public requests.
   const limiter = { limit: vi.fn(async () => { throw new Error('unexpected limiter'); }) };
-  env = { DB: db as unknown as D1Database, ALLOWED_ORIGINS: '', ACCOUNTS_API_KEY: '',
+  env = { DB: db as unknown as D1Database, ACCOUNTS_API_KEY: '',
     WRITE_LIMITER: limiter, REQUEST_LIMITER: limiter };
 }, 30000);
 beforeEach(async () => {
